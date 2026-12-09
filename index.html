@@ -254,14 +254,22 @@ body[data-screen="map-page"], body.gift {
 .topic-node[data-root-active] { z-index: 2; }
 .topic-node::before {
   display: block;
-  width: 11px;
-  height: 11px;
+  width: var(--dot-size, 6.5px);
+  height: var(--dot-size, 6.5px);
   margin: auto;
-  border: 2px solid var(--color-ocean);
+  border: 1.5px solid var(--color-ocean);
   border-radius: 50%;
   background: var(--color-accent);
-  outline: 1px solid var(--color-accent);
+  outline: 1px solid color-mix(in srgb, var(--color-accent) 45%, transparent);
   content: "";
+}
+.topic-node:hover::before,
+.topic-node:focus-visible::before,
+.topic-node[data-root-active]::before {
+  width: 11px;
+  height: 11px;
+  border-width: 2px;
+  outline-color: var(--color-accent);
 }
 .topic-node[data-root-active]::before { outline-width: 2px; }
 .node-label {
@@ -739,10 +747,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const maximumZoom = 16;
   const waterline = 290;
   const bands = [
-    { x: 495, y: 203, edge: 361, bounds: [395, 625, 140, 260] },
-    { x: 507, y: 372, edge: 195, bounds: [246, 749, 320, 435] },
-    { x: 507, y: 551, edge: 288, bounds: [327, 678, 471, 622] },
-    { x: 514, y: 731, edge: 411, bounds: [432, 611, 653, 803] },
+    { x: 495, y: 203, edge: 361, bounds: [395, 625, 118, 274] },
+    { x: 507, y: 372, edge: 195, bounds: [246, 749, 306, 452] },
+    { x: 507, y: 551, edge: 288, bounds: [327, 678, 472, 634] },
+    { x: 514, y: 731, edge: 411, bounds: [432, 611, 652, 836] },
   ];
 
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -794,17 +802,85 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     });
   }
 
-  function pinOnIce(x, y) {
+  function iceSpan(y, padding = 16) {
     const depth = clamp(y, 100, 840);
-    function edge(index, ridge) {
+    const edge = (index, ridge) => {
       const position = crossSections.findIndex(section => section[0] + section[3][ridge] >= depth);
       const a = crossSections[position - 1];
       const b = crossSections[position];
       const previous = a[0] + a[3][ridge];
       const next = b[0] + b[3][ridge];
       return a[index] + (b[index] - a[index]) * (depth - previous) / (next - previous);
+    };
+    const left = edge(1, 0) + padding;
+    const right = edge(2, 7) - padding;
+    if (left > right) {
+      const mid = (left + right) / 2;
+      return { left: mid, right: mid, y: depth };
     }
-    return { x: clamp(x, edge(1, 0) + 9, edge(2, 7) - 9), y: depth };
+    return { left, right, y: depth };
+  }
+
+  function pinOnIce(x, y) {
+    const span = iceSpan(y, 9);
+    return { x: clamp(x, span.left, span.right), y: span.y };
+  }
+
+  function distributeBand(count, top, bottom) {
+    if (!count) return [];
+    if (count === 1) {
+      const span = iceSpan((top + bottom) / 2, 16);
+      return [{ x: (span.left + span.right) / 2, y: span.y }];
+    }
+    const steps = 120;
+    const ys = Array.from({ length: steps + 1 }, (_, i) => top + (bottom - top) * i / steps);
+    const widths = ys.map(y => {
+      const span = iceSpan(y, 16);
+      return Math.max(4, span.right - span.left);
+    });
+    const cumulative = [0];
+    for (let i = 0; i < steps; i++) {
+      cumulative.push(cumulative[i] + (widths[i] + widths[i + 1]) * .5 * (ys[i + 1] - ys[i]));
+    }
+    const totalArea = cumulative[steps] || 1;
+    const spacing = Math.sqrt(totalArea / count);
+    const points = Array.from({ length: count }, (_, index) => {
+      const target = (index + .5) / count * totalArea;
+      let seg = cumulative.findIndex(value => value >= target) - 1;
+      seg = clamp(seg, 0, steps - 1);
+      const spanArea = Math.max(1e-6, cumulative[seg + 1] - cumulative[seg]);
+      const y = ys[seg] + (ys[seg + 1] - ys[seg]) * (target - cumulative[seg]) / spanArea;
+      const span = iceSpan(y, 16);
+      const u = (index * .61803398875) % 1;
+      return { x: span.left + (span.right - span.left) * (.08 + .84 * u), y };
+    });
+
+    const minDist = spacing * 1.15;
+    for (let iter = 0; iter < 40; iter++) {
+      const step = .35 * (1 - iter / 45);
+      const fx = new Float64Array(count);
+      const fy = new Float64Array(count);
+      for (let i = 0; i < count; i++) {
+        for (let j = i + 1; j < count; j++) {
+          const dx = points[i].x - points[j].x;
+          const dy = points[i].y - points[j].y;
+          const dist = Math.hypot(dx, dy) + 1e-4;
+          if (dist < minDist) {
+            const push = (minDist - dist) / dist * step;
+            fx[i] += dx * push;
+            fy[i] += dy * push;
+            fx[j] -= dx * push;
+            fy[j] -= dy * push;
+          }
+        }
+      }
+      for (let i = 0; i < count; i++) {
+        const y = clamp(points[i].y + fy[i], top, bottom);
+        const span = iceSpan(y, 16);
+        points[i] = { x: clamp(points[i].x + fx[i], span.left, span.right), y };
+      }
+    }
+    return points;
   }
 
   function paintIce(canvas) {
@@ -1069,7 +1145,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     }
   }
 
-  window.IceScene = { Camera, bands, waterline, pinOnIce, paintIce };
+  window.IceScene = { Camera, bands, waterline, pinOnIce, distributeBand, paintIce };
 })();
 
 (() => {
@@ -1078,7 +1154,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const title = "El iceberg de nuestro chat";
   const levels = Object.freeze(["Superficie", "Bajo el agua", "A media luz", "Fondo"]);
   const dayFormat = new Intl.DateTimeFormat("es", { dateStyle: "long", timeZone: "UTC" });
-  const { Camera, bands, waterline, pinOnIce, paintIce } = window.IceScene;
+  const { Camera, bands, waterline, distributeBand, paintIce } = window.IceScene;
   const branchEase = "cubic-bezier(.16, 1, .3, 1)";
   let branchMaskCount = 0;
 
@@ -1258,17 +1334,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       bands.forEach(({ bounds }, band) => {
         const entries = this.roots.filter(node => node.level === band);
         if (!entries.length) return;
-        const [left, right, top, bottom] = bounds;
-        const columns = Math.max(1, Math.min(entries.length, Math.round(Math.sqrt(entries.length * (right - left) / (bottom - top)))));
-        const rows = Math.ceil(entries.length / columns);
-        entries.forEach((node, index) => {
-          const row = Math.floor(index / columns);
-          const inRow = Math.min(columns, entries.length - row * columns);
-          const offset = ((index * 41) % 23 - 11) / 4;
-          Object.assign(node, pinOnIce(
-            left + (right - left) * ((index % columns + .5) / inRow) + offset,
-            top + (bottom - top) * ((row + .5) / rows) + offset));
-        });
+        const points = distributeBand(entries.length, bounds[2], bounds[3]);
+        entries.forEach((node, index) => Object.assign(node, points[index]));
       });
       this.nodes.replaceChildren(fragment);
       this.root.toggleAttribute("data-empty", !this.roots.length);
@@ -1390,6 +1457,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       const zoom = camera.zoom;
       const overview = camera.home && Math.abs(zoom - 1) < .02;
       this.plot.style.setProperty("--sea-y", `${camera.project(0, waterline).y}px`);
+      this.plot.style.setProperty("--dot-size", `${Math.min(11, Math.max(6, 5.5 + (zoom - 1) * 3)).toFixed(2)}px`);
       this.root.toggleAttribute("data-dive", !overview);
       this.root.toggleAttribute("data-branch", Boolean(this.active));
       this.up.disabled = !camera.canZoomOut;
