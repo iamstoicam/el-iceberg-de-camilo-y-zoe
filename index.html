@@ -1193,6 +1193,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         event.stopImmediatePropagation();
         this.select(nearest.node);
       }, true);
+      this.plot.addEventListener("click", event => {
+        if (event.target.closest("button, a")) return;
+        if (this.active) {
+          this.closeBranch(this.active.root, false);
+        } else if (document.activeElement?.closest?.(".topic-node, .tree-node")) {
+          this.plot.focus({ preventScroll: true });
+          this.paint(this.camera);
+        }
+      });
       this.plot.addEventListener("dblclick", event => {
         if (event.target.closest("button")) return;
         const { left, top } = this.plot.getBoundingClientRect();
@@ -1518,12 +1527,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         const left = Math.max(224, camera.width / 2 - offsetX);
         offsetX = camera.width / 2 - Math.min(left, camera.width - right - 112);
       }
+      const opensNote = Boolean(node.quote || node.item.detail || !node.parent || (!node.children.length && this.editing));
       camera.focus(node.root.x, node.root.y, Math.max(1.38, camera.zoom), {
         x: offsetX,
-        y: center.y + (compact && hasChildren ? gap / 2 : 0) + (node.quote ? camera.height * .12 : 0),
+        y: center.y + (compact && hasChildren ? gap / 2 : 0) + (opensNote ? camera.height * .12 : 0),
       });
       this.paint(camera);
-      if (node.quote || (!node.children.length && (node.item.detail || this.editing))) this.showNote(node.target);
+      if (opensNote) this.showNote(node.target);
     }
 
     ancestors(node) {
@@ -1547,15 +1557,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       else if (this.active) this.closeBranch(this.active.root);
     }
 
-    closeBranch(root) {
+    closeBranch(root, focusRoot = true) {
       const before = this.layout(this.camera);
       this.active = null;
       this.expanded.clear();
-      this.pendingFocus = root;
+      this.pendingFocus = focusRoot ? root : null;
       this.camera.room = { right: 0, vertical: 0 };
       this.updateTools();
       this.transitionBranches(before, this.layout(this.camera));
-      this.camera.focus(root.x, root.y, this.camera.zoom);
+      if (focusRoot) {
+        this.camera.focus(root.x, root.y, this.camera.zoom);
+      } else {
+        if (this.root.contains(document.activeElement) && document.activeElement !== this.plot) {
+          this.plot.focus({ preventScroll: true });
+        }
+        this.camera.apply(this.camera.x, this.camera.y, this.camera.zoom);
+      }
       this.paint(this.camera);
     }
 
